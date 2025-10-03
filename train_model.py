@@ -1,16 +1,3 @@
-#!/usr/bin/env python3
-"""
-train_affectnet_hybrid.py  (kdef2)
-----------------------------------
-Lightweight CNN + tiny ViT hybrid for emotion recognition.
-- Backbone: MobileNetV3-Small (ImageNet pretrained)
-- Head: Tiny Transformer Encoder over CNN feature patches
-- Deps: torch, torchvision, pillow, matplotlib
-
-Adds: RandAugment, MixUp (with late disable), RandomErasing, noise-robust losses (Focal/GCE),
-natural/weighted sampling, freeze→unfreeze, per-batch cosine LR, TTA (flip or five-crop+flip),
-CSV logging + plots, SWA (optional), Logit Adjustment, and **EMA**.
-"""
 
 import os
 import csv
@@ -29,8 +16,6 @@ from PIL import Image
 
 import torchvision
 from torchvision import transforms
-
-# Try RandAugment; define no-op if unavailable
 try:
     from torchvision.transforms import RandAugment
     _HAS_RANDAUG = True
@@ -40,9 +25,6 @@ except Exception:
         def __init__(self, *args, **kwargs): super().__init__()
         def forward(self, img): return img
 
-# -------------------------
-# Reproducibility
-# -------------------------
 def set_seed(seed: int = 42):
     random.seed(seed)
     torch.manual_seed(seed)
@@ -50,9 +32,6 @@ def set_seed(seed: int = 42):
     torch.backends.cudnn.deterministic = False  # allow speed
     torch.backends.cudnn.benchmark = True
 
-# -------------------------
-# Utilities
-# -------------------------
 IMG_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 
 def list_images_with_labels(root_dir: str) -> List[Tuple[str, int]]:
@@ -106,10 +85,6 @@ def stratified_split(items: List[Tuple[str, int]], val_ratio: float = 0.1, seed:
     rng.shuffle(train)
     rng.shuffle(val)
     return train, val
-
-# -------------------------
-# Dataset
-# -------------------------
 class AffectNetDataset(Dataset):
     def __init__(self, pairs: List[Tuple[str,int]], transform=None, root_dir: Optional[str]=None):
         self.items = pairs
@@ -128,10 +103,6 @@ class AffectNetDataset(Dataset):
         if self.transform is not None:
             img = self.transform(img)
         return img, label
-
-# -------------------------
-# Model (CNN + tiny ViT head)
-# -------------------------
 class CNNViT(nn.Module):
     def __init__(self, num_classes=8, image_size=224, d_model=192, nhead=4,
                  num_layers=2, dim_feedforward=384, dropout=0.1):
@@ -198,10 +169,6 @@ class CNNViT(nn.Module):
         grid_pos_interp = F.interpolate(grid_pos, size=(H_new, W_new), mode="bicubic", align_corners=False)
         grid_pos_interp = grid_pos_interp.permute(0, 2, 3, 1).reshape(1, H_new * W_new, d_model)
         return torch.cat([cls_pos, grid_pos_interp], dim=1)
-
-# -------------------------
-# Losses (noise-robust options)
-# -------------------------
 class FocalLoss(nn.Module):
     def __init__(self, gamma: float = 1.5, weight: Optional[torch.Tensor] = None, reduction: str = "mean"):
         super().__init__()
@@ -233,10 +200,6 @@ class GCELoss(nn.Module):
         if self.weight is not None:
             loss = loss * self.weight[target]
         return loss.mean()
-
-# -------------------------
-# EMA
-# -------------------------
 class EMA:
     def __init__(self, model: nn.Module, decay: float = 0.9995, device=None, use_fp32: bool = True):
         self.decay = decay
@@ -289,11 +252,6 @@ class EMA:
                 state[k].copy_(v)
         model.load_state_dict(state, strict=False)
         self.backup = None
-
-
-# -------------------------
-# Training & Evaluation helpers
-# -------------------------
 def accuracy_top1(logits, targets):
     with torch.no_grad():
         preds = logits.argmax(dim=1)
@@ -402,7 +360,7 @@ def evaluate(model, loader, device, criterion=None, logit_bias: Optional[torch.T
 
 @torch.no_grad()
 def evaluate_tta(model, loader, device, criterion=None, logit_bias: Optional[torch.Tensor] = None, mode: str = "flip"):
-    """TTA: 'flip' (default) or 'fivecrop' (five-crop + flip)."""
+    
     model.eval()
     total_loss = 0.0
     total_acc = 0.0
@@ -481,9 +439,7 @@ class WarmupCosineLR(torch.optim.lr_scheduler._LRScheduler):
             lrs.append(lr)
         return lrs
 
-# -------------------------
-# Main
-# -------------------------
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_dir", type=str, required=True)
@@ -500,7 +456,7 @@ def main():
     parser.add_argument("--val_ratio", type=float, default=0.1)
     parser.add_argument("--patience", type=int, default=3)
     parser.add_argument("--labels_smoothing", type=float, default=0.05)
-    parser.add_argument("--save_path", type=str, default="kdef2_best.pt")  # <—— save as kdef2
+    parser.add_argument("--save_path", type=str, default="kdef2_best.pt")  #
     parser.add_argument("--export_onnx", action="store_true")
     # Logging & plotting
     parser.add_argument("--log_csv", type=str, default="training_log.csv")
@@ -537,7 +493,6 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
-    # -------- Data prep --------
     if args.train_csv and args.val_csv:
         train_pairs = read_csv_pairs(args.train_csv)
         val_pairs = read_csv_pairs(args.val_csv)
@@ -562,7 +517,6 @@ def main():
     val_pairs   = filter_pairs(val_pairs)
     print(f"Train samples: {len(train_pairs)} | Val samples: {len(val_pairs)} | Classes: {args.num_classes}")
 
-    # -------- Transforms --------
     normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
                                      std=[0.229, 0.224, 0.225])
 
@@ -663,12 +617,12 @@ def main():
     # EMA setup
     ema = EMA(model, decay=args.ema_decay) if args.use_ema else None
 
-    # -------- Training loop --------
+
     best_acc = 0.0
     best_epoch = -1
     patience_left = args.patience
 
-    # History + CSV header
+
     history = []
     log_fields = ["epoch", "train_loss", "train_acc", "val_loss", "val_acc", "lr", "seconds"]
     log_dir = os.path.dirname(args.log_csv)
@@ -686,7 +640,6 @@ def main():
                 g["lr"] = g["lr"] * 0.5
             print(f"Unfroze backbone at epoch {epoch}; reduced LR by 0.5x for fine-tuning.")
 
-        # Select scheduler (base vs. SWA) and MixUp strength
         cur_scheduler = scheduler
         if args.use_swa and epoch >= args.swa_start_epoch:
             cur_scheduler = swa_scheduler
@@ -698,12 +651,8 @@ def main():
             model, train_loader, optimizer, scaler, device, criterion,
             scheduler=cur_scheduler, mixup_alpha=cur_mixup, logit_bias=logit_bias, ema=ema
         )
-
-        # SWA parameter tracking
         if args.use_swa and epoch >= args.swa_start_epoch:
             swa_model.update_parameters(model)
-
-        # ---- Validation (optionally with EMA weights and TTA) ----
         used_ema = False
         if ema is not None:
             ema.apply_to(model)
@@ -713,8 +662,6 @@ def main():
             val_loss, val_acc = evaluate_tta(model, val_loader, device, criterion, logit_bias=logit_bias, mode=args.tta_mode)
         else:
             val_loss, val_acc = evaluate(model, val_loader, device, criterion, logit_bias=logit_bias)
-
-        # Save best (if EMA applied, these are EMA weights)
         dt = time.time() - t0
         lr_current = optimizer.param_groups[0]["lr"]
         print(f"Epoch {epoch:02d} | {dt:.1f}s | train_loss={train_loss:.4f} acc={train_acc*100:.2f}% "
@@ -735,16 +682,11 @@ def main():
             patience_left -= 1
             if patience_left <= 0:
                 print(f"  Early stopping at epoch {epoch}. Best val_acc={best_acc*100:.2f}% (epoch {best_epoch}).")
-                # restore original params if we had EMA weights applied
                 if used_ema:
                     ema.restore(model)
                 break
-
-        # restore original (non-EMA) params for the next training epoch
         if used_ema:
             ema.restore(model)
-
-        # Log row
         row = {
             "epoch": epoch,
             "train_loss": float(train_loss),
@@ -759,8 +701,6 @@ def main():
             csv.DictWriter(f, fieldnames=log_fields).writerow(row)
 
     print(f"Training complete. Best val_acc={best_acc*100:.2f}% (epoch {best_epoch}).")
-
-    # -------- SWA finalization & eval --------
     if args.use_swa and best_epoch >= args.swa_start_epoch:
         print("Updating BN stats for SWA model...")
         _, _, update_bn = _SWA_UTILS
@@ -777,8 +717,6 @@ def main():
             "config": vars(args)
         }, os.path.splitext(args.save_path)[0] + "_swa.pt")
         print(f"  ✓ Saved SWA checkpoint to {os.path.splitext(args.save_path)[0]}_swa.pt")
-
-    # -------- Plots --------
     if history:
         try:
             import matplotlib
@@ -815,8 +753,6 @@ def main():
             print(f"Plotting skipped: {e}")
     else:
         print("No history recorded; skipping plots.")
-
-    # -------- Optional ONNX --------
     if args.export_onnx:
         model.eval()
         dummy = torch.randn(1, 3, args.image_size, args.image_size, device=device)

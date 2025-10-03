@@ -1,0 +1,74 @@
+**A Hybrid CNN-Transformer Architecture for Facial Emotion Recognition**
+
+**1.0 Introduction and Architectural Overview**
+
+The proposed model architecture is a hybrid system that synergistically combines a Convolutional Neural Network (CNN) with a Vision Transformer (ViT), hereinafter referred to as CNN-ViT.
+This design leverages the inductive biases of CNNs for extracting robust, hierarchical local features from input images, and the capacity of Transformers to model long-range, global dependencies between these features. 
+The pipeline is composed of a lightweight, pre-trained MobileNetV3-Small acting as a feature extractor, followed by a compact Transformer Encoder that performs the final emotion classification. 
+This hybrid approach is motivated by the need for both computational efficiency and high performance on the nuanced task of facial emotion recognition.
+By utilizing a pre-trained CNN, we employ transfer learning to benefit from features learned on a large-scale dataset (ImageNet), which is more data-efficient and stable than training a ViT from scratch, especially on smaller, specialized datasets.
+The Transformer head then serves as a sophisticated feature aggregator, capable of discerning the complex interplay of facial features (e.g., eyes, mouth, nose) to make a holistic classification decision.
+
+**2.0 Detailed Model Pipeline**
+
+**2.1 Input and Preprocessing**
+
+Input images are resized to 224x224 pixels and normalized before being fed into the model. 
+These dimensions are standard for models pre-trained on ImageNet and ensure compatibility with the CNN backbone.
+
+**2.2 CNN Feature Extractor: MobileNetV3-Small**
+
+The first stage of the pipeline is the feature extraction module, which utilizes the `features` section of a pre-trained MobileNetV3-Small model. 
+This excludes the final classification and pooling layers of the original MobileNetV3 architecture.
+
+*   **Operation:** An input image tensor of size `[B, 3, 224, 224]` (where B is the batch size) is processed through the convolutional layers of MobileNetV3-Small. 
+                    This network is characterized by its use of computationally efficient building blocks, such as inverted residual blocks with linear bottlenecks and squeeze-and-excite modules.
+*   **Output:** The output of this stage is a high-level feature map of dimensions `[B, C, H, W]`, where `C` is the number of channels (576 for MobileNetV3-Small), and `H` and `W` are the spatial height and width of the map (e.g., 7x7).
+                    Each vector in this feature map represents a rich semantic summary of a corresponding receptive field in the original image.
+*   **Justification:** The use of a pre-trained MobileNetV3-Small is a deliberate choice for its optimal balance between computational cost, model size, and accuracy. 
+                    This transfer learning approach provides a strong feature foundation without the need for extensive training from scratch.
+
+**2.3 Feature Projection Layer**
+
+To bridge the dimensional gap between the CNN feature extractor and the Transformer Encoder, a projection layer is employed.
+
+*   **Operation:** A 1x1 convolution (`torch.nn.Conv2d`) is applied to the feature map from the CNN. This convolution has a kernel size of 1, `C` input channels (576), and `d_model` output channels (192, the internal dimension of the Transformer).
+*   **Output:** The result is a projected feature map of size `[B, d_model, H, W]`. The spatial dimensions `(H, W)` remain unchanged.
+*   **Justification:** A 1x1 convolution is a standard and efficient technique for dimensionality reduction (or expansion) of feature channels. 
+                    It allows the model to learn a linear combination of the input channels while preserving the spatial structure of the feature map, which is crucial for the subsequent patch embedding step.
+
+**2.4 Transformer Input Formulation**
+
+This stage prepares the 2D feature map for processing by the 1D sequence-based Transformer.
+
+*   **2.4.1 Patch Embedding:** The projected feature map is converted into a sequence of flattened 2D patches.
+    *   **Operation:** The feature map of shape `[B, d_model, H, W]` is reshaped into a sequence of `N = H * W` tokens, resulting in a tensor of shape `[B, N, d_model]`. In our case, this is `[B, 49, 192]`. Each of the `N` vectors is a "patch token" of dimension `d_model`.
+
+*   **2.4.2 CLS (Classification) Token:** A special, learnable token is prepended to the sequence of patch tokens.
+    *   **Operation:** A learnable parameter vector of size `[1, 1, d_model]` is created and concatenated with the patch token sequence, resulting in a tensor of shape `[B, N+1, d_model]`. This CLS token does not correspond to any specific image patch.
+    *   **Justification:** Following the standard ViT methodology, this token acts as a global representation of the entire image. The self-attention mechanism will aggregate information from all patch tokens into this CLS token.
+
+*   **2.4.3 Positional Embeddings:** To inject spatial information, positional embeddings are added to the token sequence.
+    *   **Operation:** A learnable positional embedding tensor of shape `[1, N+1, d_model]` is created and added element-wise to the combined CLS and patch token sequence.
+    *   **Justification:** The self-attention mechanism in Transformers is permutation-invariant. Without positional embeddings, the model would be unaware of the spatial arrangement of the patches. These learnable embeddings allow the model to understand the relative positions of image features (e.g., top-left vs. bottom-right), which is essential for image understanding tasks.
+
+**2.5 Transformer Encoder Head**
+
+The sequence of tokens, now imbued with feature and positional information, is processed by the Transformer Encoder. Our model uses a "tiny" transformer with 2 layers and 4 attention heads.
+
+*   **Operation:** The input sequence is passed through a stack of `TransformerEncoderLayer` modules. Each layer comprises two main sub-modules with residual connections and layer normalization:
+    1.  **Multi-Head Self-Attention (MHSA):** The input sequence is linearly projected into query (Q), key (K), and value (V) matrices for each attention head. The attention scores are computed using scaled dot-product attention: `Attention(Q, K, V) = softmax(QK^T / sqrt(d_k))V`, where `d_k` is the dimension of the key vectors. The outputs of all heads are concatenated and linearly projected back to the `d_model` dimension. This allows the model to jointly attend to information from different representational subspaces at different positions.
+    2.  **Feed-Forward Network (FFN):** This is a two-layer multilayer perceptron (MLP) applied independently to each token in the sequence. It consists of a linear layer, a GELU activation function, and another linear layer. This sub-module provides non-linear transformations of the features at each position.
+
+*   **Justification:** The MHSA mechanism enables the model to build a global understanding of the image by dynamically weighing the importance of different features based on the context of the entire image. Using a small transformer (2 layers, 4 heads) on top of a powerful CNN feature extractor provides the benefits of global reasoning without the high computational cost and data requirements of a full-sized ViT.
+
+**2.6 Final Classification Head**
+
+The final step maps the transformer's output to the emotion classes.
+
+*   **Operation:**
+    1.  The output vector corresponding to the CLS token is extracted from the transformer's output sequence. This vector has the shape `[B, d_model]`.
+    2.  This vector is passed through a final Layer Normalization (`torch.nn.LayerNorm`).
+    3.  The normalized vector is then fed into a single linear layer (`torch.nn.Linear`) that maps the `d_model` dimension (192) to the number of emotion classes (e.g., 8).
+*   **Output:** The output of the linear layer is a tensor of raw scores (logits) of shape `[B, num_classes]`, representing the model's prediction for each class.
+*   **Justification:** The final state of the CLS token serves as a compressed, high-level representation of the entire image. A simple linear layer is sufficient to map this rich representation to the final class logits for classification. This is the standard and most efficient classification method in ViT architectures.

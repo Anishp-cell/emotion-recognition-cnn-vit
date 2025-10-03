@@ -1,4 +1,4 @@
-# webcam_kdef_demo.py
+
 import os
 import time
 import argparse
@@ -10,17 +10,12 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 from torchvision import transforms
-
-# Import the exact model class used for training
-# (Make sure train_model.py is importable or in the same folder)
 from train_model import CNNViT
 
 def list_class_names(class_dir: str) -> List[str]:
     subdirs = [d for d in os.listdir(class_dir)
                if os.path.isdir(os.path.join(class_dir, d))]
-    # Training used alphabetical (for non-numeric) class ordering
     try:
-        # If numeric, keep numeric sort
         _ = [int(x) for x in subdirs]
         subdirs = sorted(subdirs, key=lambda x: int(x))
     except Exception:
@@ -28,7 +23,6 @@ def list_class_names(class_dir: str) -> List[str]:
     return subdirs
 
 def build_val_transform(image_size: int):
-    # Same as validation transform used during training
     return transforms.Compose([
         transforms.Resize(int(image_size * 1.15)),
         transforms.CenterCrop(image_size),
