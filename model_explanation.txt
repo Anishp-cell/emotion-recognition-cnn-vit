@@ -1,0 +1,80 @@
+### High-Level Model Architecture: A CNN-ViT Hybrid
+
+This project uses a hybrid model that combines a Convolutional Neural Network (CNN) with a Vision Transformer (ViT). The model is named `CNNViT` in the code.
+
+*   **What this step does:** The model first uses a lightweight, pre-trained CNN (MobileNetV3-Small) to extract robust feature maps from the input image. These feature maps are then treated as a sequence of "patches" and fed into a small Transformer Encoder, which performs the final classification.
+*   **Why we do this step:** This hybrid approach leverages the strengths of both architectures. CNNs are excellent at learning hierarchical local features and are very efficient. Transformers excel at capturing long-range, global relationships between different parts of an image. By combining them, the model can learn both detailed local textures and global context, which is crucial for a nuanced task like emotion recognition.
+*   **Why did we choose this step:**
+    *   **Efficiency:** Using a lightweight CNN backbone like MobileNetV3-Small keeps the model computationally inexpensive and fast, which is suitable for real-time applications.
+    *   **Performance:** Starting with features from a pre-trained CNN is more stable and data-efficient than training a Vision Transformer from scratch on a small dataset. The CNN provides a strong, general-purpose feature foundation.
+    *   **Effectiveness:** The transformer head acts as a powerful "aggregator" that can weigh the importance of different features (e.g., eyes, mouth, nose) and their spatial relationships to make a final decision, which a simple global pooling layer might miss.
+
+---
+
+### 1. CNN Backbone: MobileNetV3-Small
+
+The first part of the model is the CNN feature extractor.
+
+*   **What this step does:** The input image (e.g., 224x224 pixels) is passed through the `features` section of a `MobileNetV3-Small` model. This is everything in MobileNetV3 except for its final classification layers. The output is a smaller, denser feature map (e.g., 7x7 with 576 channels). Each "pixel" in this feature map represents a high-level feature from a corresponding region in the original image.
+*   **Why we do this step:** We use a pre-trained model to avoid having to learn basic visual features (like edges, corners, textures) from scratch. A model pre-trained on a massive dataset like ImageNet has already learned a rich visual representation. This process, called **transfer learning**, saves enormous amounts of training time and data, and significantly improves model performance, especially on smaller, specialized datasets like emotion images.
+*   **Why did we choose this step (MobileNetV3-Small):**
+    *   **Lightweight:** It's designed specifically for high performance on mobile or resource-constrained devices. It uses efficient building blocks like inverted residuals and squeeze-and-excite blocks.
+    *   **Proven Performance:** Despite its small size, it achieves strong results on image classification tasks.
+    *   **Good Trade-off:** It offers an excellent balance between speed, size, and accuracy, making it a perfect choice for the "feature extraction" stage of this hybrid model.
+
+---
+
+### 2. Feature Projection
+
+After the CNN, a projection layer is applied. This is the `self.proj` layer in the code.
+
+*   **What this step does:** A 1x1 Convolutional layer (`nn.Conv2d(C, d_model, kernel_size=1)`) is applied to the feature map produced by the CNN. This layer reduces the number of channels from the CNN's output dimension (`C=576`) to the transformer's internal dimension (`d_model=192`).
+*   **Why we do this step:** The transformer has its own specific working dimension (`d_model`). This projection layer acts as an adapter, matching the output dimension of the CNN to the input dimension required by the transformer. A 1x1 convolution is a computationally cheap way to do this while allowing the model to learn a linear combination of the input channels.
+*   **Why did we choose this step:** A 1x1 convolution is the standard and most efficient method for changing channel dimensions in a feature map without altering its spatial height and width. It's more powerful than simply flattening and using a linear layer because it maintains the spatial structure of the data.
+
+---
+
+### 3. Patch and Token Creation
+
+This is where the output of the CNN is prepared for the Transformer.
+
+*   **What this step does:**
+    1.  The projected feature map, with shape `[Batch, d_model, Height, Width]`, is "flattened" into a sequence of patches. The code `x.flatten(2).transpose(1, 2)` reshapes the map into `[Batch, Height*Width, d_model]`. Each of the `Height*Width` (e.g., 7*7=49) vectors is now a "patch token."
+    2.  A special, learnable vector called the **CLS (Classification) Token** is prepended to this sequence.
+*   **Why we do this step:** Transformers are designed to process sequences of tokens (like words in a sentence). This step converts the 2D grid of features from the CNN into the 1D sequence format that the transformer requires. The CLS token is a standard ViT technique; it's a placeholder vector that doesn't correspond to any specific image patch. Instead, the transformer will use its self-attention mechanism to aggregate information from all the other patch tokens into this single CLS token. The final state of the CLS token is then used for classification.
+*   **Why did we choose this step:** This is the canonical method for applying a transformer to image data, established by the original Vision Transformer paper. Using a CLS token for the final prediction has been shown to be a very effective way to aggregate global information from across the entire image.
+
+---
+
+### 4. Positional Embeddings
+
+Before the transformer, positional information is added.
+
+*   **What this step does:** A learnable vector, the `pos_embed`, is added to the sequence of patch tokens and the CLS token. This embedding gives the model information about the *position* of each patch (e.g., "this is the top-left patch," "this is the center patch").
+*   **Why we do this step:** The core self-attention mechanism in a transformer is permutation-invariant—it treats the input as an unordered set of tokens. Without positional embeddings, the model would have no idea where a feature came from. It wouldn't know the difference between a mouth feature at the bottom of the image and one at the top. Positional embeddings inject this crucial spatial information.
+*   **Why did we choose this step:** This is a fundamental and non-negotiable requirement for any Vision Transformer. We use learnable embeddings, which allow the model to figure out the optimal way to represent spatial relationships during training.
+
+---
+
+### 5. Transformer Encoder Head
+
+This is the `self.transformer` module, the core of the ViT part of the model.
+
+*   **What this step does:** The sequence of tokens (each with combined feature and position information) is processed by a stack of `TransformerEncoderLayer`s. In your model, this is a "tiny" transformer with 2 layers. Each layer consists of two main sub-modules:
+    1.  **Multi-Head Self-Attention (MHSA):** For each token, this mechanism looks at all other tokens in the sequence and computes "attention scores" to determine how relevant they are. It then creates an updated representation of the token by taking a weighted sum of all other tokens. "Multi-head" means it does this multiple times in parallel with different learned weights, allowing it to focus on different types of relationships.
+    2.  **Feed-Forward Network (FFN):** A simple two-layer fully connected network that is applied independently to each token in the sequence.
+*   **Why we do this step:** The self-attention mechanism allows the model to build a truly global understanding of the image. It can learn, for example, that the shape of the eyes is highly related to the shape of the mouth for determining an emotion. It dynamically weighs the importance of different features based on the context of the entire image, something a standard CNN does less effectively.
+*   **Why did we choose this step (a small transformer):** A full-sized transformer is computationally very expensive and prone to overfitting on smaller datasets. By using a small transformer (2 layers, 4 heads) on top of a powerful CNN feature extractor, we get the global reasoning benefits of attention without the massive computational overhead or data requirements.
+
+---
+
+### 6. Final Classification Head
+
+This is the final step that produces the emotion prediction.
+
+*   **What this step does:**
+    1.  The output vector corresponding to the **CLS token** is taken from the transformer's output sequence.
+    2.  It is passed through a final Layer Normalization (`self.norm`).
+    3.  This normalized vector is fed into a single linear layer (`self.head`) that maps the `d_model` dimension to the final number of emotion classes (e.g., 8). The output values are the raw scores, or "logits," for each class.
+*   **Why we do this step:** The CLS token's final output state is a compressed representation of the entire image, informed by the self-attention mechanism. A simple linear layer is all that's needed to map this rich representation to the final class scores.
+*   **Why did we choose this step:** This is the standard and most direct way to perform classification in a ViT architecture. It's simple, efficient, and has been proven to work well.
